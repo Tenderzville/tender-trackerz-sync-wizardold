@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SEO } from '@/components/SEO';
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -46,6 +46,45 @@ export default function Marketplace() {
   const [adTitle, setAdTitle] = useState("");
   const [adDescription, setAdDescription] = useState("");
   const [payingAdId, setPayingAdId] = useState<number | null>(null);
+  const verifiedReturnRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const reference = params.get("reference") || params.get("trxref");
+    if (!reference || verifiedReturnRef.current === reference) return;
+    verifiedReturnRef.current = reference;
+
+    const confirmAdPayment = async () => {
+      try {
+        const { data, error } = await supabase.functions.invoke("paystack-payment", {
+          body: { action: "verify_ad_payment", reference },
+        });
+        if (error) throw new Error(error.message || "Payment verification failed");
+        if (!data?.success || data?.data?.status !== "success") {
+          throw new Error(data?.error || "Paystack did not confirm this payment.");
+        }
+
+        toast({
+          title: "Payment confirmed",
+          description: "Your advertisement is awaiting admin review before activation.",
+        });
+        await queryClient.invalidateQueries({ queryKey: ["my-ads"] });
+      } catch (error) {
+        toast({
+          title: "Could not confirm payment",
+          description: error instanceof Error ? error.message : "Please try again or contact support.",
+          variant: "destructive",
+        });
+      } finally {
+        params.delete("reference");
+        params.delete("trxref");
+        const cleanUrl = `${window.location.pathname}${params.size ? `?${params}` : ""}${window.location.hash}`;
+        window.history.replaceState({}, "", cleanUrl);
+      }
+    };
+
+    void confirmAdPayment();
+  }, [queryClient, toast]);
 
   // Fetch active ads with provider info
   const { data: ads, isLoading } = useQuery({

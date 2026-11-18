@@ -13,3 +13,8 @@
 - [ ] Email tender alerts not built.
 - [ ] Older security warnings incl. leaked-password protection off.
 - [ ] Remaining tutorials: supplier dashboard tour, marketplace, connect-your-apps, learning hub, community, plans/payments — record next.
+
+## Current task (Nov 6, 2026)
+- [ ] Verify Marketplace ad payments on the Paystack return, with server-side owner, amount, currency and payment-type checks.
+- [ ] Publish all ten additional guides on the blog index and `/blog/:slug` pages; list them in the canonical blog sitemap and remove the stale e-GP URL.
+- [ ] Validate the payment return wiring, article links and sitemap entries; commit the changes.
