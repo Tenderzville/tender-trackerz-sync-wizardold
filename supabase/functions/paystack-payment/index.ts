@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { matchesExpectedAdPayment, type PaystackAdTransaction } from "./ad-payment-validation.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -94,6 +95,97 @@ function getPlanTierLevel(planType: string | null): number {
 
 const API_VERSION = 'v1';
 
+async function getAuthenticatedUser(req: Request) {
+  const token = req.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
+  if (!token) return null;
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) return null;
+  return data.user;
+}
+
+async function confirmAdPayment(
+  reference: string,
+  transaction: PaystackAdTransaction,
+  authenticatedUserId?: string,
+) {
+  const metadata = transaction.metadata;
+  const adId = Number(metadata?.ad_id);
+  const userId = typeof metadata?.user_id === 'string' ? metadata.user_id : '';
+  if (!Number.isSafeInteger(adId) || !userId) throw new Error('Payment is not linked to a valid advertisement.');
+
+  const { data: ad, error: adError } = await supabase
+    .from('service_provider_ads')
+    .select('id, user_id, amount, payment_status, payment_reference')
+    .eq('id', adId)
+    .maybeSingle();
+  if (adError) throw new Error(`Could not load advertisement: ${adError.message}`);
+  if (!ad || ad.user_id !== userId) throw new Error('Payment does not match the advertisement owner.');
+
+  const amountKes = Number(ad.amount);
+  if (!matchesExpectedAdPayment(transaction, {
+    reference,
+    adId,
+    userId,
+    amountKes,
+    authenticatedUserId,
+  })) {
+    throw new Error('Paystack payment details do not match this advertisement. No payment status was changed.');
+  }
+
+  if (ad.payment_status === 'paid') {
+    if (ad.payment_reference === reference) {
+      return { status: 'success', message: 'Payment already confirmed. Admin will activate your ad.' };
+    }
+    throw new Error('This advertisement has already been paid with a different reference.');
+  }
+
+  const { data: updatedAd, error: updateError } = await supabase
+    .from('service_provider_ads')
+    .update({ payment_status: 'paid', payment_reference: reference })
+    .eq('id', adId)
+    .eq('user_id', userId)
+    .eq('payment_status', 'pending')
+    .select('id')
+    .maybeSingle();
+  if (updateError) throw new Error(`Could not save payment confirmation: ${updateError.message}`);
+
+  if (!updatedAd) {
+    const { data: latestAd } = await supabase
+      .from('service_provider_ads')
+      .select('payment_status, payment_reference')
+      .eq('id', adId)
+      .maybeSingle();
+    if (latestAd?.payment_status === 'paid' && latestAd.payment_reference === reference) {
+      return { status: 'success', message: 'Payment already confirmed. Admin will activate your ad.' };
+    }
+    throw new Error('Advertisement is no longer awaiting this payment. Contact support if you were charged.');
+  }
+
+  const amountLabel = `KSh ${amountKes.toLocaleString()}`;
+  const { data: admins } = await supabase.from('user_roles').select('user_id').eq('role', 'admin');
+  for (const admin of admins || []) {
+    await supabase.from('user_alerts').insert({
+      user_id: admin.user_id,
+      type: 'ad_payment_received',
+      title: 'Ad Payment Received',
+      message: `A service provider paid ${amountLabel} for ad #${adId}. Please review and activate it.`,
+      is_read: false,
+      data: { ad_id: adId, reference, paid_by: userId },
+    });
+  }
+  await supabase.from('user_alerts').insert({
+    user_id: userId,
+    type: 'ad_payment_confirmed',
+    title: 'Ad Payment Confirmed',
+    message: `Your payment of ${amountLabel} for ad #${adId} was successful. An admin will review and activate it shortly.`,
+    is_read: false,
+    data: { ad_id: adId, reference },
+  });
+
+  return { status: 'success', message: 'Payment confirmed. Admin will activate your ad.' };
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -118,7 +210,9 @@ serve(async (req) => {
       });
     }
 
-    const { action, ...params } = parsedBody;
+    const { action: requestedAction, ...actionParams } = parsedBody;
+    const action = requestedAction || (typeof parsedBody.event === 'string' ? 'webhook' : undefined);
+    const params = requestedAction ? actionParams : parsedBody;
 
     // ===== RATE LIMITING (skip for webhooks — Paystack retries) =====
     if (action !== 'webhook') {
@@ -143,18 +237,33 @@ serve(async (req) => {
     switch (action) {
       // ========== AD PAYMENT ==========
       case 'initialize_ad_payment': {
-        const { email, user_id, ad_id, amount, callback_url } = params;
-        if (!email || !user_id || !ad_id) throw new Error('email, user_id, and ad_id are required');
+        const { user_id, ad_id, callback_url } = params;
+        const user = await getAuthenticatedUser(req);
+        if (!user || user.id !== user_id) throw new Error('Sign in with the account that owns this advertisement.');
+        if (!ad_id) throw new Error('ad_id is required');
+
+        const { data: ad, error: adError } = await supabase
+          .from('service_provider_ads')
+          .select('id, user_id, amount, payment_status')
+          .eq('id', Number(ad_id))
+          .maybeSingle();
+        if (adError) throw new Error(`Could not load advertisement: ${adError.message}`);
+        if (!ad || ad.user_id !== user.id) throw new Error('Advertisement not found for this account.');
+        if (ad.payment_status !== 'pending') throw new Error('This advertisement is not awaiting payment.');
+        const amountKes = Number(ad.amount);
+        if (!Number.isSafeInteger(amountKes) || amountKes <= 0 || !user.email) {
+          throw new Error('Advertisement amount or account email is invalid.');
+        }
 
         const response = await fetch('https://api.paystack.co/transaction/initialize', {
           method: 'POST',
           headers: { 'Authorization': `Bearer ${paystackSecretKey}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            email,
-            amount: amount || 100000,
+            email: user.email,
+            amount: amountKes * 100,
             currency: 'KES',
             callback_url: callback_url || `${req.headers.get('origin')}/marketplace`,
-            metadata: { user_id, ad_id, payment_type: 'ad_payment', custom_fields: [{ display_name: 'Ad Payment', variable_name: 'ad_id', value: String(ad_id) }] },
+            metadata: { user_id: user.id, ad_id: ad.id, payment_type: 'ad_payment', custom_fields: [{ display_name: 'Ad Payment', variable_name: 'ad_id', value: String(ad.id) }] },
           }),
         });
         const data = await response.json();
@@ -166,49 +275,16 @@ serve(async (req) => {
       case 'verify_ad_payment': {
         const { reference } = params;
         if (!reference) throw new Error('reference is required');
+        const user = await getAuthenticatedUser(req);
+        if (!user) throw new Error('Sign in to confirm your advertisement payment.');
 
-        const response = await fetch(`https://api.paystack.co/transaction/verify/${reference}`, {
+        const response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
           headers: { 'Authorization': `Bearer ${paystackSecretKey}` },
         });
         const data = await response.json();
         if (!data.status) throw new Error(data.message || 'Verification failed');
-
-        if (data.data.status === 'success') {
-          const adId = data.data.metadata?.ad_id;
-          const userId = data.data.metadata?.user_id;
-          if (adId) {
-            await supabase.from('service_provider_ads').update({
-              payment_status: 'paid',
-              payment_reference: reference,
-            }).eq('id', Number(adId));
-
-            const { data: admins } = await supabase.from('user_roles').select('user_id').eq('role', 'admin');
-            for (const admin of admins || []) {
-              await supabase.from('user_alerts').insert({
-                user_id: admin.user_id,
-                type: 'ad_payment_received',
-                title: '💰 Ad Payment Received',
-                message: `A service provider has paid KSh 1,000 for ad #${adId}. Please review and activate it.`,
-                is_read: false,
-                data: { ad_id: adId, reference, paid_by: userId },
-              });
-            }
-
-            if (userId) {
-              await supabase.from('user_alerts').insert({
-                user_id: userId,
-                type: 'ad_payment_confirmed',
-                title: '✅ Ad Payment Confirmed',
-                message: `Your payment of KSh 1,000 for ad #${adId} was successful. An admin will review and activate your ad shortly.`,
-                is_read: false,
-                data: { ad_id: adId, reference },
-              });
-            }
-          }
-          return new Response(JSON.stringify({ success: true, data: { status: 'success', message: 'Payment confirmed. Admin will activate your ad.' } }), { headers: responseHeaders });
-        }
-
-        return new Response(JSON.stringify({ success: false, error: `Payment ${data.data.status}` }), { headers: responseHeaders, status: 400 });
+        const result = await confirmAdPayment(reference, data.data, user.id);
+        return new Response(JSON.stringify({ success: true, data: result }), { headers: responseHeaders });
       }
 
       // ========== SUBSCRIPTION PAYMENT ==========
@@ -265,11 +341,10 @@ serve(async (req) => {
           const metadata = data.data.metadata;
 
           if (metadata?.payment_type === 'ad_payment') {
-            const adId = metadata?.ad_id;
-            if (adId) {
-              await supabase.from('service_provider_ads').update({ payment_status: 'paid', payment_reference: reference }).eq('id', Number(adId));
-            }
-            return new Response(JSON.stringify({ success: true, data: { status: 'success', message: 'Ad payment confirmed. Admin will activate your ad.' } }), { headers: responseHeaders });
+            const user = await getAuthenticatedUser(req);
+            if (!user) throw new Error('Sign in to confirm your advertisement payment.');
+            const result = await confirmAdPayment(reference, data.data, user.id);
+            return new Response(JSON.stringify({ success: true, data: result }), { headers: responseHeaders });
           }
 
           const plan = metadata?.plan || 'pro';
@@ -326,9 +401,9 @@ serve(async (req) => {
           const metadata = event.data?.metadata;
 
           if (metadata?.payment_type === 'ad_payment') {
-            const adId = metadata?.ad_id;
-            if (adId) {
-              await supabase.from('service_provider_ads').update({ payment_status: 'paid', payment_reference: event.data?.reference }).eq('id', Number(adId));
+            const reference = event.data?.reference;
+            if (typeof reference === 'string' && reference) {
+              await confirmAdPayment(reference, event.data);
             }
             return new Response(JSON.stringify({ received: true }), { headers: responseHeaders });
           }

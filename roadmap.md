@@ -18,3 +18,4 @@
 - [ ] Verify Marketplace ad payments on the Paystack return, with server-side owner, amount, currency and payment-type checks.
 - [ ] Publish all ten additional guides on the blog index and `/blog/:slug` pages; list them in the canonical blog sitemap and remove the stale e-GP URL.
 - [ ] Validate the payment return wiring, article links and sitemap entries; commit the changes.
+- [ ] Audit the remaining e-GP references, current security scan findings, and source-level high-traffic/CDN request patterns; report what Vercel usage data cannot be verified here.
