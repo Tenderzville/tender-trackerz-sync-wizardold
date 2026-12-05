@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tenderalert-v2';
+const CACHE_NAME = 'tenderalert-v3';
 const urlsToCache = [
   '/',
   '/manifest.json'
@@ -33,14 +33,19 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
+  const requestUrl = new URL(event.request.url);
+  const isSameOrigin = requestUrl.origin === self.location.origin;
   const isNavigation = event.request.mode === 'navigate';
 
   if (isNavigation) {
+    if (!isSameOrigin || requestUrl.search) return;
     event.respondWith(
       fetch(event.request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        .then(async (response) => {
+          if (response.ok && response.type === 'basic') {
+            const cache = await caches.open(CACHE_NAME);
+            await cache.put(event.request, response.clone());
+          }
           return response;
         })
         .catch(() => caches.match(event.request).then((res) => res || caches.match('/')))
@@ -48,9 +53,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  event.respondWith(
-    caches.match(event.request).then((response) => response || fetch(event.request))
-  );
+  const isStaticDestination = ['script', 'style', 'image', 'font'].includes(event.request.destination);
+  const isStaticFile = /\.(?:css|js|mjs|png|jpe?g|webp|svg|ico|woff2?|ttf|mp4|webm)$/i.test(requestUrl.pathname);
+  const isManifest = requestUrl.pathname === '/manifest.json';
+  const canCache = isSameOrigin && !requestUrl.search && !event.request.headers.has('authorization') &&
+    !event.request.headers.has('range') && (isStaticDestination || isStaticFile || isManifest);
+  if (!canCache) return;
+
+  event.respondWith((async () => {
+    const cached = await caches.match(event.request);
+    if (cached) return cached;
+    const response = await fetch(event.request);
+    if (response.ok && response.type === 'basic') {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(event.request, response.clone());
+    }
+    return response;
+  })());
 });
 
 // Push event for notifications (FB/IG-style banner)

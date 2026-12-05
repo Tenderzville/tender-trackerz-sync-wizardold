@@ -2,7 +2,6 @@
   "redirects": [
     { "source": "/saved-tenders", "destination": "/saved", "permanent": true },
     { "source": "/learning-hub", "destination": "/community", "permanent": true },
-    { "source": "/marketplace", "destination": "/providers", "permanent": true },
     { "source": "/analytics", "destination": "/", "permanent": true },
     { "source": "/performance", "destination": "/", "permanent": true },
     { "source": "/service-providers", "destination": "/providers", "permanent": true },

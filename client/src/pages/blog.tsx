@@ -7,6 +7,7 @@ import { Link } from "wouter";
 import { useState } from "react";
 import { SEO } from "@/components/SEO";
 import { howToPosts } from "@/content/howto-posts";
+import { moreGuides } from "@/content/more-guides";
 
 interface BlogPost {
   id: string;
@@ -21,6 +22,7 @@ interface BlogPost {
 
 export const blogPosts: BlogPost[] = [
   ...howToPosts,
+  ...moreGuides,
   {
     id: "1",
     title: "How to Win Government Tenders in Kenya: A Complete Supplier Portal Guide",

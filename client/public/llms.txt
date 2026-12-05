@@ -2,7 +2,7 @@
 
 > Kenya & East Africa B2B tender and bid intelligence platform — automated tender discovery, AI-powered bid readiness scoring, supplier verification, and RFQ workflows for buyers and suppliers.
 
-TenderAlert aggregates public tender notices from e-GP, PPRA, county portals, and other Kenyan sources, then matches them to verified suppliers using a 7-factor opportunity alignment score. Includes 39,000+ historical award records, consortium bidding tools, and KES-denominated subscription tiers via Paystack.
+TenderAlert tracks public Kenyan procurement opportunities from supported sources and matches them to supplier profiles using a 7-factor opportunity alignment score. Includes historical award records, consortium bidding tools, and KES-denominated subscription tiers via Paystack.
 
 ## Pages
 
@@ -14,7 +14,7 @@ TenderAlert aggregates public tender notices from e-GP, PPRA, county portals, an
 - [RFQ](/rfq): Public Request-for-Quotation marketplace for buyers and suppliers.
 - [Consortiums](/consortiums): Find partners for joint bidding on large tenders.
 - [Community](/community): Q&A forum for procurement professionals.
-- [Blog](/blog): Guides on Kenyan procurement, AGPO, e-GP, and winning bids.
+- [Blog](/blog): Guides on Kenyan procurement, AGPO, and bid preparation.
 - [Subscription](/subscription): Free, Pro, and Business plan pricing (KES).
 - [Terms](/terms): Terms of service and AI liability disclaimers.
 
