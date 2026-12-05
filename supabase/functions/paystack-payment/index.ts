@@ -94,6 +94,21 @@ function getPlanTierLevel(planType: string | null): number {
 }
 
 const API_VERSION = 'v1';
+const PAYMENT_CALLBACK_ORIGINS = new Set([
+  'https://tenderproapp.tenderzville-portal.co.ke',
+  'https://tender-trackerz-sync-wizard.lovable.app',
+  'https://id-preview--6b0dfe13-5e2f-4146-b22f-22d3a7ae6e2a.lovable.app',
+  'http://localhost:8080',
+  'http://localhost:3000',
+]);
+
+function paymentCallbackUrl(req: Request, path: string): string {
+  const origin = req.headers.get('origin');
+  if (!origin || !PAYMENT_CALLBACK_ORIGINS.has(origin)) {
+    throw new Error('Payment return address is not an approved TenderAlert site.');
+  }
+  return `${origin}${path}`;
+}
 
 async function getAuthenticatedUser(req: Request) {
   const token = req.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
@@ -237,7 +252,7 @@ serve(async (req) => {
     switch (action) {
       // ========== AD PAYMENT ==========
       case 'initialize_ad_payment': {
-        const { user_id, ad_id, callback_url } = params;
+        const { user_id, ad_id } = params;
         const user = await getAuthenticatedUser(req);
         if (!user || user.id !== user_id) throw new Error('Sign in with the account that owns this advertisement.');
         if (!ad_id) throw new Error('ad_id is required');
@@ -262,7 +277,7 @@ serve(async (req) => {
             email: user.email,
             amount: amountKes * 100,
             currency: 'KES',
-            callback_url: callback_url || `${req.headers.get('origin')}/marketplace`,
+            callback_url: paymentCallbackUrl(req, '/marketplace'),
             metadata: { user_id: user.id, ad_id: ad.id, payment_type: 'ad_payment', custom_fields: [{ display_name: 'Ad Payment', variable_name: 'ad_id', value: String(ad.id) }] },
           }),
         });
@@ -289,8 +304,11 @@ serve(async (req) => {
 
       // ========== SUBSCRIPTION PAYMENT ==========
       case 'initialize': {
-        const { email, plan, user_id, callback_url } = params;
-        if (!email || !plan || !user_id) throw new Error('email, plan, and user_id are required');
+        const { plan, user_id } = params;
+        const user = await getAuthenticatedUser(req);
+        if (!user || user.id !== user_id) throw new Error('Sign in with the account that will receive this subscription.');
+        if (!plan) throw new Error('plan is required');
+        if (!user.email) throw new Error('Your account needs a confirmed email to pay.');
 
         const planDetails = PLANS[plan];
         if (!planDetails) throw new Error('Invalid plan');
@@ -311,11 +329,11 @@ serve(async (req) => {
           method: 'POST',
           headers: { 'Authorization': `Bearer ${paystackSecretKey}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            email,
+            email: user.email,
             amount: planDetails.amount,
             currency: 'KES',
-            callback_url: callback_url || `${req.headers.get('origin')}/subscription/callback`,
-            metadata: { user_id, plan, plan_name: planDetails.name, tier_level: planDetails.tier_level, custom_fields: [{ display_name: 'Plan', variable_name: 'plan', value: planDetails.name }] },
+            callback_url: paymentCallbackUrl(req, '/subscription/callback'),
+            metadata: { user_id: user.id, plan, plan_name: planDetails.name, tier_level: planDetails.tier_level, custom_fields: [{ display_name: 'Plan', variable_name: 'plan', value: planDetails.name }] },
           }),
         });
 
@@ -330,8 +348,10 @@ serve(async (req) => {
       case 'verify': {
         const { reference } = params;
         if (!reference) throw new Error('reference is required');
+        const user = await getAuthenticatedUser(req);
+        if (!user) throw new Error('Sign in to confirm your payment.');
 
-        const response = await fetch(`https://api.paystack.co/transaction/verify/${reference}`, {
+        const response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
           headers: { 'Authorization': `Bearer ${paystackSecretKey}` },
         });
         const data = await response.json();
@@ -341,14 +361,19 @@ serve(async (req) => {
           const metadata = data.data.metadata;
 
           if (metadata?.payment_type === 'ad_payment') {
-            const user = await getAuthenticatedUser(req);
-            if (!user) throw new Error('Sign in to confirm your advertisement payment.');
             const result = await confirmAdPayment(reference, data.data, user.id);
             return new Response(JSON.stringify({ success: true, data: result }), { headers: responseHeaders });
           }
 
-          const plan = metadata?.plan || 'pro';
+          const plan = metadata?.plan;
           const userId = metadata?.user_id;
+          const planDetails = typeof plan === 'string' ? PLANS[plan] : null;
+          if (!planDetails || userId !== user.id) {
+            throw new Error('Payment does not match your account and subscription plan.');
+          }
+          if (data.data.amount !== planDetails.amount || data.data.currency !== 'KES') {
+            throw new Error('Paystack amount or currency does not match this subscription plan.');
+          }
 
           if (userId) {
             const subscriptionType = plan.includes('business') ? 'business' : 'pro';
@@ -426,6 +451,8 @@ serve(async (req) => {
       case 'check_access': {
         const { user_id } = params;
         if (!user_id) throw new Error('user_id is required');
+        const user = await getAuthenticatedUser(req);
+        if (!user || user.id !== user_id) throw new Error('Sign in to check your own subscription.');
 
         const { data: profile } = await supabase.from('profiles').select('subscription_type, subscription_status, subscription_end_date, is_founding_member, founding_member_expires_at, subscription_locked').eq('id', user_id).single();
 
@@ -452,6 +479,8 @@ serve(async (req) => {
       case 'request_downgrade': {
         const { user_id, reason } = params;
         if (!user_id) throw new Error('user_id is required');
+        const user = await getAuthenticatedUser(req);
+        if (!user || user.id !== user_id) throw new Error('Sign in to request a change to your own subscription.');
 
         await supabase.from('user_alerts').insert({ user_id, type: 'downgrade_request', title: '📋 Downgrade Request Received', message: 'Our support team will contact you within 24 hours.', is_read: false, data: { reason, requested_at: new Date().toISOString() } });
 
