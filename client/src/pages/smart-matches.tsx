@@ -352,7 +352,7 @@ export default function SmartMatchesPage() {
 
                           {/* Source link */}
                           {(() => {
-                            const genericPortals = ['https://tenders.go.ke/', 'https://tenders.go.ke', 'https://egpkenya.go.ke'];
+                            const genericPortals = ['https://tenders.go.ke/', 'https://tenders.go.ke'];
                             const hasSpecificUrl = match.source_url && !genericPortals.includes(match.source_url);
                             const sourceUrl = hasSpecificUrl
                               ? match.source_url

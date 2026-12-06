@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { isServiceRoleRequest } from '../_shared/authorization.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -70,6 +71,9 @@ Deno.serve(async (req) => {
 
     // server-to-server FAN-OUT (called by smart-tender-matcher etc.)
     if (action === 'dispatch') {
+      if (!isServiceRoleRequest(req, serviceKey)) {
+        return json({ ok: false, error: 'Internal dispatch request required' }, 401);
+      }
       if (!user_id || !event) return json({ ok: false, error: 'user_id and event required' }, 400);
       const { data: integrations } = await admin
         .from('user_integrations')

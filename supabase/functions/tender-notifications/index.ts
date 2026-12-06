@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { getRequestUser } from '../_shared/authorization.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -30,21 +31,33 @@ Deno.serve(async (req) => {
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-    const { action, userId, preferences } = await req.json();
+    const { action, userId, preferences, alertId } = await req.json();
+    const user = await getRequestUser(req, supabaseUrl, Deno.env.get('SUPABASE_ANON_KEY') ?? '');
+    if (!user) {
+      return new Response(JSON.stringify({ success: false, error: 'Sign in to manage your alerts.' }), {
+        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    if (userId && userId !== user.id) {
+      return new Response(JSON.stringify({ success: false, error: 'You can only manage your own alerts.' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const targetUserId = user.id;
 
     if (action === 'check-matches') {
       // Get user preferences
       const { data: profile } = await supabase
         .from('profiles')
         .select('*')
-        .eq('id', userId)
+        .eq('id', targetUserId)
         .single();
 
       // Get user's saved tender categories to infer preferences
       const { data: savedTenders } = await supabase
         .from('saved_tenders')
         .select('tenders(*)')
-        .eq('user_id', userId)
+        .eq('user_id', targetUserId)
         .limit(20);
 
       // Infer user preferences from saved tenders
@@ -141,7 +154,7 @@ Deno.serve(async (req) => {
           const { data: alert, error: alertError } = await supabase
             .from('user_alerts')
             .insert({
-              user_id: userId,
+              user_id: targetUserId,
               type: 'tender_match',
               title: `New Matching Tender: ${match.tender.title.substring(0, 50)}...`,
               message: match.matchReasons.join('. '),
@@ -180,7 +193,7 @@ Deno.serve(async (req) => {
       const { data: alerts, error } = await supabase
         .from('user_alerts')
         .select('*')
-        .eq('user_id', userId)
+        .eq('user_id', targetUserId)
         .order('created_at', { ascending: false })
         .limit(20);
 
@@ -193,13 +206,11 @@ Deno.serve(async (req) => {
     }
 
     if (action === 'mark-read') {
-      const { alertId } = await req.json();
-      
       const { error } = await supabase
         .from('user_alerts')
         .update({ is_read: true })
         .eq('id', alertId)
-        .eq('user_id', userId);
+        .eq('user_id', targetUserId);
 
       if (error) throw error;
 

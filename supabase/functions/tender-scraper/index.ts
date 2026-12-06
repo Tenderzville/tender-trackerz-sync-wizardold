@@ -29,7 +29,6 @@ Deno.serve(async (req) => {
     // Delegate to the Firecrawl-based scraper which handles:
     // - MyGov (mygov.go.ke)
     // - tenders.go.ke
-    // - e-GP Kenya (egpkenya.go.ke)
     // - PPRA (ppra.go.ke)
     const { data, error } = await supabaseClient.functions.invoke('firecrawl-tender-scraper', {
       body: { source },

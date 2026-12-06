@@ -35,12 +35,9 @@ const MIN_SUPPLIER_PREP_DAYS = 14;
  * 1. tenders.go.ke - Has a PUBLIC JSON API at /api/active-tenders
  *    Individual tender URL: https://tenders.go.ke/tenders/{id}  (VERIFIED WORKING)
  * 
- * 2. egpkenya.go.ke - Scraped via Firecrawl, tender IDs extracted
- *    Individual tender URL: SPA, uses search param
+ * 2. mygov.go.ke - Scraped via Firecrawl
  * 
- * 3. mygov.go.ke - Scraped via Firecrawl
- * 
- * 4. ppra.go.ke - Contract awards scraped via Firecrawl
+ * 3. ppra.go.ke - Contract awards collected via Firecrawl
  */
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -80,11 +77,8 @@ Deno.serve(async (req) => {
       }
     }
 
-    // SOURCE 2 (e-GP) permanently disabled 2026-10-01 at owner's request:
-    // no automated collection from that portal. Users get a plain link only.
-
     // ============================================================
-    // SOURCE 3: mygov.go.ke - Firecrawl scrape
+    // SOURCE 2: mygov.go.ke - Firecrawl scrape
     // ============================================================
     if (source === 'all' || source === 'mygov') {
       const FIRECRAWL_API_KEY = Deno.env.get('FIRECRAWL_API_KEY');
@@ -108,7 +102,7 @@ Deno.serve(async (req) => {
     }
 
     // ============================================================
-    // SOURCE 4: ppra.go.ke - Firecrawl scrape
+    // SOURCE 3: ppra.go.ke - Firecrawl scrape
     // ============================================================
     if (source === 'all' || source === 'ppra') {
       const FIRECRAWL_API_KEY = Deno.env.get('FIRECRAWL_API_KEY');
@@ -249,21 +243,12 @@ async function scrapeWithFirecrawl(
   url: string,
   apiKey: string
 ): Promise<TenderData[]> {
-  // eGP is an SPA — needs more time + we also need the link list so we can
-  // reconstruct authoritative deep links of the form
-  // https://egpkenya.go.ke/tender/view-tender-notice/{id}/{hash}
-  const isEgp = source === 'egpkenya';
   const isMygov = source === 'mygov';
 
-  // Per-source Firecrawl tuning — egpkenya and mygov are JS-heavy / bot-guarded,
-  // so we bump waitFor and set a generous timeout to avoid SCRAPE_TIMEOUT.
-  const waitFor = isEgp ? 15000 : isMygov ? 8000 : 3000;
-  const timeout = isEgp ? 90000 : isMygov ? 60000 : 45000;
-  // Grab links for both eGP (deep-link reconstruction) and MyGov (post URLs).
-  const formats = (isEgp || isMygov) ? ['markdown', 'links'] : ['markdown'];
-  // MyGov main-content extractor was returning "Not enough content" — turn it
-  // off so the full listing markup reaches the AI parser.
-  const onlyMainContent = !isEgp && !isMygov;
+  const waitFor = isMygov ? 8000 : 3000;
+  const timeout = isMygov ? 60000 : 45000;
+  const formats = isMygov ? ['markdown', 'links'] : ['markdown'];
+  const onlyMainContent = !isMygov;
 
   const scrapeResponse = await fetch('https://api.firecrawl.dev/v1/scrape', {
     method: 'POST',
@@ -294,26 +279,15 @@ async function scrapeWithFirecrawl(
     return [];
   }
 
-
-  // Collect eGP deep links so the AI can attach the correct authoritative URL
-  const egpDeepLinks = isEgp
-    ? links.filter((l) => /\/tender\/view-tender-notice\/\d+\/[A-F0-9]+/i.test(l))
-    : [];
-
-  return await parseWithAI(source, markdown, egpDeepLinks);
+  return await parseWithAI(source, markdown);
 }
 
-async function parseWithAI(source: string, markdown: string, deepLinks: string[] = []): Promise<TenderData[]> {
+async function parseWithAI(source: string, markdown: string): Promise<TenderData[]> {
   const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
   if (!LOVABLE_API_KEY) return [];
 
   const baseUrl = source === 'mygov' ? 'https://www.mygov.go.ke'
-    : source === 'ppra' ? 'https://ppra.go.ke'
-    : 'https://egpkenya.go.ke';
-
-  const deepLinkHint = deepLinks.length
-    ? `\n\nAUTHORITATIVE DEEP LINKS (eGP Kenya tender detail URLs found on the page — match each tender to one of these by the numeric tender ID embedded in the URL after /view-tender-notice/):\n${deepLinks.slice(0, 200).join('\n')}\n\nFor each tender, set sourceLink to the FULL matching URL from the list above when the tender ID matches.`
-    : '';
+    : 'https://ppra.go.ke';
 
   try {
     const response = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
@@ -344,7 +318,7 @@ Each tender must have:
 - tenderId: The numeric tender ID if visible (e.g., "Tender ID : 13401" → 13401)
 - sourceLink: Full deep-link URL to this tender if visible (prefer absolute URLs)
 
-IMPORTANT: Extract verbatim. Do NOT generate or paraphrase.${deepLinkHint}
+IMPORTANT: Extract verbatim. Do NOT generate or paraphrase. Include a sourceLink only when it is present in the supplied page content.
 
 CONTENT:
 ${markdown.substring(0, 8000)}
@@ -368,13 +342,6 @@ Return ONLY a valid JSON array. If no tenders, return []`
 
     const parsed = JSON.parse(jsonStr.trim());
 
-    // Build a lookup of eGP deep links by numeric tender id (URL segment after /view-tender-notice/)
-    const egpLinkById = new Map<string, string>();
-    for (const link of deepLinks) {
-      const m = link.match(/\/view-tender-notice\/(\d+)\/[A-F0-9]+/i);
-      if (m) egpLinkById.set(m[1], link);
-    }
-
     const mapped: (TenderData | null)[] = parsed.map((t: any) => {
       // Never invent a deadline: no valid future closing date => drop the tender.
       const deadline = validateDate(t.deadline);
@@ -382,20 +349,10 @@ Return ONLY a valid JSON array. If no tenders, return []`
 
       // Build the best possible source URL
       let sourceUrl: string;
-      const tid = t.tenderId ? String(t.tenderId).match(/\d+/)?.[0] : undefined;
-
-      if (source === 'egpkenya' && tid && egpLinkById.has(tid)) {
-        // Authoritative deep link reconstructed from scraped page links
-        sourceUrl = egpLinkById.get(tid)!;
-      } else if (t.sourceLink?.startsWith('http') && /view-tender-notice\/\d+\/[A-F0-9]+/i.test(t.sourceLink)) {
-        sourceUrl = t.sourceLink;
-      } else if (t.sourceLink?.startsWith('http')) {
+      if (t.sourceLink?.startsWith('http')) {
         sourceUrl = t.sourceLink;
       } else if (t.sourceLink?.startsWith('/')) {
         sourceUrl = `${baseUrl}${t.sourceLink}`;
-      } else if (source === 'egpkenya') {
-        // SPA listing — ?search= is ignored by the portal, so just link to the list
-        sourceUrl = `https://egpkenya.go.ke/tender`;
       } else {
         sourceUrl = baseUrl;
       }

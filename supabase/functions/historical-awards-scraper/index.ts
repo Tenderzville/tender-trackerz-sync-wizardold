@@ -30,51 +30,6 @@ interface HistoricalAward {
   scraped_from: string;
 }
 
-// Scrape e-GP Kenya Award Notices
-async function scrapeEgpAwards(): Promise<HistoricalAward[]> {
-  const awards: HistoricalAward[] = [];
-  
-  if (!firecrawlApiKey) {
-    console.log('No Firecrawl API key, skipping e-GP awards');
-    return awards;
-  }
-
-  try {
-    // e-GP Kenya has award notices section
-    const response = await fetch('https://api.firecrawl.dev/v1/scrape', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${firecrawlApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        url: 'https://eprocure.go.ke/award-notices',
-        formats: ['markdown', 'html'],
-        waitFor: 5000,
-        timeout: 30000,
-      }),
-    });
-
-    if (!response.ok) {
-      console.log('e-GP awards scrape failed:', await response.text());
-      return awards;
-    }
-
-    const data = await response.json();
-    const content = data.data?.markdown || data.data?.html || '';
-    
-    // Parse award notices from content
-    const parsedAwards = parseAwardNotices(content, 'egp_kenya');
-    awards.push(...parsedAwards);
-    
-    console.log(`Scraped ${awards.length} awards from e-GP Kenya`);
-  } catch (error) {
-    console.error('Error scraping e-GP awards:', error);
-  }
-
-  return awards;
-}
-
 // Scrape PPRA Published Awards
 async function scrapePpraAwards(): Promise<HistoricalAward[]> {
   const awards: HistoricalAward[] = [];
@@ -346,11 +301,6 @@ serve(async (req) => {
     console.log(`Starting historical awards scrape for source: ${source}`);
     
     let allAwards: HistoricalAward[] = [];
-    
-    if (false) { // e-GP collection disabled 2026-10-01
-      const egpAwards = await scrapeEgpAwards();
-      allAwards.push(...egpAwards);
-    }
     
     if (source === 'all' || source === 'ppra') {
       const ppraAwards = await scrapePpraAwards();
