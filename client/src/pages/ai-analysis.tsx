@@ -54,6 +54,21 @@ export default function AiAnalysis() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
+  const { data: canImportHistorical = false } = useQuery({
+    queryKey: ['historical-import-admin-access'],
+    queryFn: async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return false;
+      const { data, error } = await supabase
+        .from('user_roles')
+        .select('user_id')
+        .eq('user_id', user.id)
+        .eq('role', 'admin')
+        .maybeSingle();
+      return !error && Boolean(data);
+    },
+  });
+
   // Fetch tenders for selection
   const { data: tenders, isLoading: tendersLoading } = useQuery({
     queryKey: ["tenders-for-analysis"],
@@ -168,7 +183,7 @@ export default function AiAnalysis() {
                   <Database className="h-3 w-3 mr-1" />
                   {historicalCount?.toLocaleString() || 0} Records
                 </Badge>
-                {(!historicalCount || historicalCount < 1000) && (
+                {canImportHistorical && (!historicalCount || historicalCount < 1000) && (
                   <Button 
                     size="sm" 
                     onClick={() => importMutation.mutate()}

@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { authorizeAdminOrService } from '../_shared/authorization.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -51,11 +52,31 @@ Deno.serve(async (req) => {
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
+    const access = await authorizeAdminOrService(
+      req,
+      supabase,
+      supabaseUrl,
+      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      supabaseServiceKey,
+    );
+    if (!access.allowed) {
+      return new Response(JSON.stringify({ success: false, error: access.status === 401 ? 'Sign in required.' : 'Administrator access required.' }), {
+        status: access.status,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     const results: ScrapeResult[] = [];
     let totalProcessed = 0;
     let totalSaved = 0;
     let firecrawlCallsUsed = 0;
     const FIRECRAWL_MAX_CALLS_PER_RUN = 3; // Stay within free tier: 500 credits/mo ÷ 60 runs/mo ≈ 8 calls/run, cap at 3 for safety
+
+    if (!['all', 'tenders.go.ke', 'mygov', 'ppra'].includes(source)) {
+      return new Response(JSON.stringify({ success: false, error: 'Unsupported source.' }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     // ============================================================
     // SOURCE 1: tenders.go.ke - DIRECT PUBLIC API (no Firecrawl needed!)

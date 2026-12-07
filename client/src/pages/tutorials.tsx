@@ -71,7 +71,7 @@ export default function TutorialsPage() {
               <Card key={t.id} className="overflow-hidden flex flex-col">
                 <div className="aspect-video bg-muted flex items-center justify-center">
                   {isMp4(t.youtube_url) ? (
-                    <video src={t.youtube_url!} controls preload="metadata" className="w-full h-full object-cover" title={t.title} />
+                    <video src={t.youtube_url!} controls preload="none" className="w-full h-full object-cover" title={t.title} />
                   ) : embed && playing === t.id ? (
                     <iframe src={`${embed}?autoplay=1`} title={t.title} className="w-full h-full" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
                   ) : embed ? (

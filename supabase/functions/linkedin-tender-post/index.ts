@@ -8,6 +8,7 @@
 // Trigger: POST (optionally { tenderIds?: number[], limit?: number, dryRun?: boolean }).
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { authorizeAdminOrService } from '../_shared/authorization.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -70,6 +71,18 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_URL')!,
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
     );
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+    const access = await authorizeAdminOrService(
+      req,
+      supabase,
+      supabaseUrl,
+      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      serviceRoleKey,
+    );
+    if (!access.allowed) {
+      return json({ success: false, error: access.status === 401 ? 'Sign in required.' : 'Administrator access required.' }, access.status);
+    }
 
     // Pick tenders
     const cutoff = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000).toISOString();

@@ -1,6 +1,7 @@
 // Distribution watchdog: ensures Telegram + LinkedIn posts keep running.
 // Triggered by pg_cron every 3 hours. Invokes downstream functions when stale.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { authorizeAdminOrService } from '../_shared/authorization.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -13,6 +14,19 @@ Deno.serve(async (req) => {
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
   const supabase = createClient(supabaseUrl, serviceKey);
+  const access = await authorizeAdminOrService(
+    req,
+    supabase,
+    supabaseUrl,
+    Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+    serviceKey,
+  );
+  if (!access.allowed) {
+    return new Response(JSON.stringify({ ok: false, error: access.status === 401 ? 'Sign in required.' : 'Administrator access required.' }), {
+      status: access.status,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
 
   const now = Date.now();
   const results: Record<string, unknown> = {};
